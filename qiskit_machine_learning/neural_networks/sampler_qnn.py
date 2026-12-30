@@ -20,7 +20,7 @@ from numbers import Integral
 from typing import Callable, Iterable, Sequence, cast
 
 import numpy as np
-from qiskit.circuit import Parameter, QuantumCircuit
+from qiskit.circuit import ClassicalRegister, Parameter, QuantumCircuit
 from qiskit.primitives import (
     BaseSamplerV2,
     PrimitiveResult,
@@ -236,9 +236,30 @@ class SamplerQNN(NeuralNetwork):
         )
 
         if len(circuit.clbits) == 0:
-            circuit = circuit.copy()
-            circuit.measure_all()
+            # No measurements given: measure the circuit's own (virtual) qubits only.
+            circuit = self._add_measurements(circuit)
+        # Otherwise the user's measurements are used as they are.
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
+
+    @staticmethod
+    def _add_measurements(circuit: QuantumCircuit) -> QuantumCircuit:
+        """Measure only the circuit's virtual qubits, in virtual-qubit order.
+
+        If the circuit has been transpiled, the virtual qubits are measured on the physical
+        qubits given by its final layout so that the measured bitstrings have one bit per
+        virtual qubit, just as they do without transpilation.
+        """
+        circuit = circuit.copy()
+        if circuit.layout is None:
+            circuit.measure_all()
+            return circuit
+        positions = circuit.layout.final_index_layout(filter_ancillas=True)
+        creg = ClassicalRegister(len(positions), "meas")
+        circuit.add_register(creg)
+        circuit.barrier(positions)
+        for index, position in enumerate(positions):
+            circuit.measure(position, creg[index])
+        return circuit
 
     @property
     def circuit(self) -> QuantumCircuit:
