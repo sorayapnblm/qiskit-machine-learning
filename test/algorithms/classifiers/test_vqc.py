@@ -27,6 +27,7 @@ from ddt import ddt, idata, unpack
 from sklearn.datasets import make_classification
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
 from qiskit.circuit.library import real_amplitudes, z_feature_map, zz_feature_map
+from qiskit.primitives import StatevectorSampler
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 from qiskit_ibm_runtime import SamplerV2, Session
@@ -307,6 +308,47 @@ class TestVQC(QiskitMachineLearningTestCase):
                 feature_map=z_feature_map(1),
                 ansatz=real_amplitudes(1),
             )
+
+    def test_VQC_with_pass_manager(self):
+        """VQC gives the same results with and without a pass manager.
+
+        With a pass manager, VQC measures its circuit and then transpiles it.
+        """
+        backend = GenericBackendV2(num_qubits=8, noise_info=False, seed=123)
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
+        )
+        feature_map, ansatz = zz_feature_map(2), real_amplitudes(2, reps=1)
+        inputs = np.array([[0.1, 0.5], [1.2, -0.3]])
+        weights = np.array([0.3, -0.2, 0.8, 0.5])
+        reference = VQC(feature_map=feature_map, ansatz=ansatz, sampler=Sampler()).neural_network
+
+        samplers = {
+            "statevector": StatevectorSampler(default_shots=10000, seed=123),
+            "qml_default": Sampler(),
+            "runtime": SamplerV2(
+                mode=backend,
+                options=SamplerOptions(
+                    default_shots=10000, simulator=SimulatorOptions(seed_simulator=123)
+                ),
+            ),
+        }
+        for name, sampler in samplers.items():
+            with self.subTest(sampler=name):
+                network = VQC(
+                    feature_map=feature_map,
+                    ansatz=ansatz,
+                    sampler=sampler,
+                    pass_manager=pass_manager,
+                ).neural_network
+                np.testing.assert_allclose(
+                    network.forward(inputs, weights), reference.forward(inputs, weights), atol=0.05
+                )
+                np.testing.assert_allclose(
+                    network.backward(inputs, weights)[1],
+                    reference.backward(inputs, weights)[1],
+                    atol=0.06,
+                )
 
 
 if __name__ == "__main__":

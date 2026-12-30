@@ -21,11 +21,13 @@ from test import QiskitMachineLearningTestCase
 
 import numpy as np
 from ddt import ddt, idata
-from qiskit.circuit import Parameter, QuantumCircuit
+from qiskit.circuit import ClassicalRegister, Parameter, QuantumCircuit
 from qiskit.circuit.library import real_amplitudes, zz_feature_map
 
 # from qiskit.primitives import StatevectorSampler as Sampler
+from qiskit.primitives import StatevectorSampler
 from qiskit.providers.fake_provider import GenericBackendV2
+from qiskit.transpiler import CouplingMap
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 
 from qiskit_ibm_runtime import SamplerV2, Session
@@ -33,6 +35,7 @@ from qiskit_ibm_runtime.options import SamplerOptions, SimulatorOptions
 from qiskit_machine_learning.primitives import QMLSampler as Sampler
 import qiskit_machine_learning.optionals as _optionals
 from qiskit_machine_learning.circuit.library import qnn_circuit
+from qiskit_machine_learning.exceptions import QiskitMachineLearningError
 from qiskit_machine_learning.gradients.param_shift.param_shift_sampler_gradient import (
     ParamShiftSamplerGradient,
 )
@@ -441,107 +444,513 @@ class TestSamplerQNN(QiskitMachineLearningTestCase):
             # Test if weights grad is identical
             np.testing.assert_array_almost_equal(backward_qc[1], backward_qnn_qc[1])
 
-    def test_postprocess_with_transpiled_layout(self):
-        """Test that _postprocess correctly marginalizes ancilla qubits
-        when the circuit has been transpiled to a larger backend.
+    # ------------------------------------------------------------------------------------------
+    # Measurements test
+    # ------------------------------------------------------------------------------------------
+    # The tests below check, for every way a circuit is measured (or not measured), that
+    # SamplerQNN returns the right values and shapes. Each test is run with
+    # three samplers, which come from three libraries that change independently.
 
-        Regression test for https://github.com/stfc/qiskit-machine-learning/issues/1040
+    def _measurement_samplers(self, backend=None):
+        """The three samplers each measurement test is run with."""
+        backend = backend if backend is not None else self.backend
+        return {
+            "statevector": StatevectorSampler(default_shots=10000, seed=123),
+            "qml_default": Sampler(),
+            "runtime": SamplerV2(
+                mode=backend,
+                options=SamplerOptions(
+                    default_shots=10000, simulator=SimulatorOptions(seed_simulator=123)
+                ),
+            ),
+        }
 
-        The bug: SamplerQNN._postprocess filters measurements by
-        integer value (key_int < 2^num_logical_qubits). This causes two
-        problems: (1) when logical qubits are at higher positions,
-        valid measurements are discarded because their integer value
-        exceeds the threshold, and (2) even at low positions, shots
-        where ancilla qubits flip due to hardware noise are also
-        discarded. As a result, the output probabilities do not sum
-        to 1.0.
+    def _transpile_for_runtime(self, circuit, sampler_name):
+        """Runtime refuses non-native gates, so a Runtime user transpiles the circuit first."""
+        if sampler_name == "runtime" and circuit.layout is None:
+            pass_manager = generate_preset_pass_manager(optimization_level=1, backend=self.backend)
+            return pass_manager.run(circuit)
+        return circuit
 
-        This test forces logical qubits to high physical positions
-        to ensure the fix handles this case correctly.
+    def test_measurements_untranspiled_circuit(self):
+        """The circuit is not transpiled and has no measurements."""
+        x_circuit = QuantumCircuit(2)
+        x_circuit.x(0)  # q0 = 1: the only outcome is "01", i.e. 1
 
-        Uses SamplerV2 (not QMLSampler) because QMLSampler returns
-        logical-space bitstrings, which would mask the bug.
-        """
-        # Create a simple 2-qubit circuit
-        qc = QuantumCircuit(2)
-        qc.h(0)
-        qc.cx(0, 1)
-        qc.measure_all()
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
 
-        # Transpile to an 8-qubit backend, forcing logical qubits
-        # to physical positions [5, 7] — deliberately high to
-        # trigger the bug
-        pm = generate_preset_pass_manager(
-            optimization_level=1,
-            backend=self.backend,
-            initial_layout=[5, 7],
+        # The expected results, computed once with the default sampler
+        inputs, weights = np.array([[0.3], [1.2]]), np.array([0.8])
+        reference = SamplerQNN(
+            circuit=circuit,
+            input_params=[input_param],
+            weight_params=[weight_param],
+            input_gradients=True,
         )
-        transpiled = pm.run(qc)
+        expected_forward = reference.forward(inputs, weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, weights)
 
-        # Verify the layout: logical qubits must be at positions
-        # where the old filter would fail
-        physical_positions = transpiled.layout.final_index_layout(filter_ancillas=True)
-        num_logical = 2
-        threshold = 2**num_logical  # = 4
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("no parameters", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(x_circuit, name), sampler=sampler
+                )
+                np.testing.assert_allclose(qnn.forward(None, None), [[0, 1, 0, 0]], atol=0.02)
 
-        # The highest qubit position must be >= num_logical,
-        # otherwise the old filter would work by accident
-        self.assertGreaterEqual(
-            max(physical_positions),
-            num_logical,
-            msg=f"Test requires qubits at high positions to trigger "
-            f"the bug. Got positions {physical_positions}, but "
-            f"max must be >= {num_logical}.",
+            with self.subTest("with parameters", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(circuit, name),
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+    def test_measurements_with_pass_manager(self):
+        """SamplerQNN transpiles the circuit with the given pass manager."""
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
+
+        # The expected results: the same circuit, not transpiled
+        inputs, weights = np.array([[0.3], [1.2]]), np.array([0.8])
+        reference = SamplerQNN(
+            circuit=circuit,
+            input_params=[input_param],
+            weight_params=[weight_param],
+            input_gradients=True,
+        )
+        expected_forward = reference.forward(inputs, weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, weights)
+
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
+        )
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("layout chosen by the user", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=circuit,
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                    pass_manager=pass_manager,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+            with self.subTest("circuit already transpiled", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=pass_manager.run(circuit),
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                    pass_manager=pass_manager,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+        # Only qubits 5 and 7 are connected, so the transpiler has to choose them
+        pair_backend = GenericBackendV2(
+            num_qubits=8, coupling_map=[[5, 7], [7, 5]], noise_info=False, seed=123
+        )
+        pass_manager = generate_preset_pass_manager(optimization_level=1, backend=pair_backend)
+        for name, sampler in self._measurement_samplers(pair_backend).items():
+            with self.subTest("layout chosen by the transpiler", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=circuit,
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                    pass_manager=pass_manager,
+                )
+                self.assertEqual(sorted(qnn.circuit.layout.final_index_layout()), [5, 7])
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+    def test_measurements_transpiled_circuit(self):
+        """The user transpiles the circuit, without measurements."""
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
+
+        # The expected results: the same circuit, not transpiled
+        inputs, weights = np.array([[0.3], [1.2]]), np.array([0.8])
+        reference = SamplerQNN(
+            circuit=circuit,
+            input_params=[input_param],
+            weight_params=[weight_param],
+            input_gradients=True,
+        )
+        expected_forward = reference.forward(inputs, weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, weights)
+
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
+        )
+        isa_circuit = pass_manager.run(circuit)
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("layout chosen by the user", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=isa_circuit,
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+            if _optionals.HAS_SPARSE:
+                with self.subTest("layout chosen by the user, sparse output", sampler=name):
+                    qnn = SamplerQNN(
+                        circuit=isa_circuit,
+                        input_params=[input_param],
+                        weight_params=[weight_param],
+                        input_gradients=True,
+                        sampler=sampler,
+                        sparse=True,
+                    )
+                    # sparse arrays are turned into regular arrays to be compared
+                    forward = qnn.forward(inputs, weights).todense()
+                    input_grad, weight_grad = qnn.backward(inputs, weights)
+                    np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                    np.testing.assert_allclose(input_grad.todense(), expected_input_grad, atol=0.06)
+                    np.testing.assert_allclose(
+                        weight_grad.todense(), expected_weight_grad, atol=0.06
+                    )
+
+        # Every qubit interacts with the two others (a triangle), which cannot fit on a
+        # line of qubits: the transpiler has to add SWAP gates, so the qubits move.
+        input_param = Parameter("input")
+        weight_1, weight_2 = Parameter("weight_1"), Parameter("weight_2")
+        triangle = QuantumCircuit(3)
+        triangle.ry(input_param, 0)
+        triangle.ry(weight_1, 1)
+        triangle.ry(weight_2, 2)
+        triangle.cx(0, 2)
+        triangle.cx(2, 1)
+        triangle.cx(0, 1)
+
+        # The expected results: the same circuit, not transpiled
+        triangle_weights = np.array([0.8, 1.7])
+        reference = SamplerQNN(
+            circuit=triangle,
+            input_params=[input_param],
+            weight_params=[weight_1, weight_2],
+            input_gradients=True,
+        )
+        expected_forward = reference.forward(inputs, triangle_weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, triangle_weights)
+
+        line_backend = GenericBackendV2(
+            num_qubits=8, coupling_map=CouplingMap.from_line(8), noise_info=False, seed=123
+        )
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=line_backend, seed_transpiler=1
+        )
+        isa_triangle = pass_manager.run(triangle)
+        self.assertNotEqual(  # the qubits really moved
+            isa_triangle.layout.initial_index_layout(filter_ancillas=True),
+            isa_triangle.layout.final_index_layout(filter_ancillas=True),
+        )
+        for name, sampler in self._measurement_samplers(line_backend).items():
+            with self.subTest("layout chosen by the transpiler, qubits move", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=isa_triangle,
+                    input_params=[input_param],
+                    weight_params=[weight_1, weight_2],
+                    input_gradients=True,
+                    sampler=sampler,
+                )
+                forward = qnn.forward(inputs, triangle_weights)
+                input_grad, weight_grad = qnn.backward(inputs, triangle_weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+    def test_measurements_measured_before_transpilation(self):
+        """The user measures all the qubits, then the circuit is transpiled."""
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
         )
 
-        # Confirm the old filter would break: any measurement
-        # with a 1 at position 5 gives key_int >= 2^5 = 32, which is
-        # far above the threshold of 4. The old code would
-        # discard it.
-        self.assertGreaterEqual(
-            2 ** max(physical_positions),
-            threshold,
-            msg=f"2^{max(physical_positions)} = "
-            f"{2**max(physical_positions)} should be >= "
-            f"threshold {threshold} to trigger the bug.",
-        )
+        bell = QuantumCircuit(2)  # "00" and "11", each with probability 1/2
+        bell.h(0)
+        bell.cx(0, 1)
+        bell.measure_all()
 
-        # Build a SamplerQNN from the transpiled circuit
-        # Use SamplerV2 (not QMLSampler) because the bug only
-        # manifests with samplers that return physical-space
-        # bitstrings, like real hardware or SamplerV2
-        qnn = SamplerQNN(
-            circuit=transpiled,
-            sampler=SamplerV2(mode=self.backend, options=self.sampler_opts),
-        )
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
+        circuit.measure_all()
 
-        # Confirm the QNN sees 2 logical qubits, not 8
-        self.assertEqual(
-            qnn.num_virtual_qubits,
-            num_logical,
-            msg="QNN should see 2 logical qubits, not 8 physical.",
+        # The expected results: the same circuit, not transpiled
+        inputs, weights = np.array([[0.3], [1.2]]), np.array([0.8])
+        reference = SamplerQNN(
+            circuit=circuit,
+            input_params=[input_param],
+            weight_params=[weight_param],
+            input_gradients=True,
         )
+        expected_forward = reference.forward(inputs, weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, weights)
 
-        # Run a forward pass
-        result = qnn.forward(input_data=None, weights=None)
+        crossed = QuantumCircuit(2, 2)
+        crossed.x(0)
+        crossed.measure([0, 1], [1, 0])  # q0 goes to classical bit 1, q1 to classical bit 0
 
-        # Output dimension must be 2^2 = 4 (logical space),
-        # not 2^8 = 256 (physical space)
-        self.assertEqual(
-            result.shape[1],
-            2**num_logical,
-            msg="Output dimension should match logical qubits, " "not physical qubits.",
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("transpiled by the user (#1040)", sampler=name):
+                qnn = SamplerQNN(circuit=pass_manager.run(bell), sampler=sampler)
+                np.testing.assert_allclose(qnn.forward(None, None), [[0.5, 0, 0, 0.5]], atol=0.05)
+
+            with self.subTest("transpiled by SamplerQNN (issue #1076)", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=circuit,
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                    pass_manager=pass_manager,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+            with self.subTest("classical bits in the user's order", sampler=name):
+                qnn = SamplerQNN(circuit=pass_manager.run(crossed), sampler=sampler)
+                # q0 = 1 is stored in classical bit 1: the outcome is "10", i.e. 2
+                np.testing.assert_allclose(qnn.forward(None, None), [[0, 0, 1, 0]], atol=0.02)
+
+    def test_measurements_partial(self):
+        """The user measures only some of the qubits, then transpiles."""
+        circuit = QuantumCircuit(2, 1)
+        circuit.x(0)
+        circuit.measure(0, 0)  # only q0 is measured: 2 possible outcomes
+
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
         )
+        isa_circuit = pass_manager.run(circuit)
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("only q0 measured", sampler=name):
+                qnn = SamplerQNN(circuit=isa_circuit, sampler=sampler)
+                np.testing.assert_allclose(qnn.forward(None, None), [[0, 1, 0, 0]], atol=0.02)
 
-        # All probability mass must be accounted for.
-        # With the bug, shots are discarded so the sum < 1.
-        # With the fix, all shots are marginalized so sum = 1.
-        prob_sum = float(np.sum(result[0]))
-        self.assertAlmostEqual(
-            prob_sum,
-            1.0,
-            places=1,
-            msg=f"Probabilities sum to {prob_sum:.4f} but should "
-            f"be ~1.0. If significantly less, measurements are "
-            f"being discarded instead of marginalized.",
+    def test_measurements_measure_all_after_transpilation(self):
+        """The user transpiles, then measures every qubit of the backend."""
+        circuit = QuantumCircuit(2)
+        circuit.x(0)  # q0 = 1: the only outcome is "01", i.e. 1
+
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
         )
+        isa_circuit = pass_manager.run(circuit)
+        isa_circuit.measure_all()  # 8 qubits measured: 256 possible outcomes
+
+        # q0 = 1 is on the physical qubit 5: the outcome of the chip is "00100000", i.e. 2**5 = 32
+        expected = np.zeros((1, 256))
+        expected[0, 32] = 1
+
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("no interpret", sampler=name):
+                with self.assertRaisesRegex(QiskitMachineLearningError, "256 possible outcomes"):
+                    SamplerQNN(circuit=isa_circuit, sampler=sampler)
+
+            with self.subTest("interpret that keeps the whole chip", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=isa_circuit,
+                    sampler=sampler,
+                    interpret=lambda outcome: outcome,  # one output entry per outcome of the chip
+                    output_shape=256,
+                )
+                np.testing.assert_allclose(qnn.forward(None, None), expected, atol=0.02)
+
+            with self.subTest("interpret removed afterwards", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=isa_circuit,
+                    sampler=sampler,
+                    interpret=lambda outcome: outcome,
+                    output_shape=256,
+                )
+                with self.assertRaisesRegex(QiskitMachineLearningError, "256 possible outcomes"):
+                    qnn.set_interpret(None)
+                # the rejected call must leave the network unchanged
+                np.testing.assert_allclose(qnn.forward(None, None), expected, atol=0.02)
+
+    def test_measurements_physical_qubits_after_transpilation(self):
+        """The user transpiles, then measures chosen qubits of the backend."""
+        circuit = QuantumCircuit(2)
+        circuit.x(0)  # q0 = 1: the only outcome is "01", i.e. 1
+
+        pass_manager = generate_preset_pass_manager(
+            optimization_level=1, backend=self.backend, initial_layout=[5, 7]  # q0 -> 5, q1 -> 7
+        )
+        isa_circuit = pass_manager.run(circuit)
+
+        two_bits = isa_circuit.copy()
+        register = ClassicalRegister(2, "c")
+        two_bits.add_register(register)
+        two_bits.measure([5, 7], register)  # q0 and q1
+
+        three_bits = isa_circuit.copy()
+        register = ClassicalRegister(3, "c")
+        three_bits.add_register(register)
+        three_bits.measure([5, 7, 0], register)  # q0, q1 and the physical qubit 0
+
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("q0 and q1 measured", sampler=name):
+                qnn = SamplerQNN(circuit=two_bits, sampler=sampler)
+                np.testing.assert_allclose(qnn.forward(None, None), [[0, 1, 0, 0]], atol=0.02)
+
+            with self.subTest("an extra qubit, no interpret", sampler=name):
+                with self.assertRaisesRegex(QiskitMachineLearningError, "8 possible outcomes"):
+                    SamplerQNN(circuit=three_bits, sampler=sampler)
+
+            with self.subTest("an extra qubit, with interpret", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=three_bits,
+                    sampler=sampler,
+                    interpret=lambda outcome: outcome,  # one output entry per outcome of the 3 bits
+                    output_shape=8,
+                )
+                # q0 = 1 in classical bit 0, q1 = 0 and qubit 0 = 0: the outcome is "001", i.e. 1
+                np.testing.assert_allclose(
+                    qnn.forward(None, None), [[0, 1, 0, 0, 0, 0, 0, 0]], atol=0.02
+                )
+
+    def test_measurements_register_names(self):
+        """The measurements are stored in classical registers that are not called "meas"."""
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
+
+        named = circuit.copy()  # copies: the original circuit stays without measurements
+        register = ClassicalRegister(2, "c")
+        named.add_register(register)
+        named.measure([0, 1], register)
+
+        split = circuit.copy()
+        register_a, register_b = ClassicalRegister(1, "a"), ClassicalRegister(1, "b")
+        split.add_register(register_a)
+        split.add_register(register_b)
+        split.measure(0, register_a[0])
+        split.measure(1, register_b[0])
+
+        # The expected results: the same circuit, measured by SamplerQNN with measure_all()
+        inputs, weights = np.array([[0.3], [1.2]]), np.array([0.8])
+        reference = SamplerQNN(
+            circuit=circuit,
+            input_params=[input_param],
+            weight_params=[weight_param],
+            input_gradients=True,
+        )
+        expected_forward = reference.forward(inputs, weights)
+        expected_input_grad, expected_weight_grad = reference.backward(inputs, weights)
+
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("one register called 'c'", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(named, name),
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+            with self.subTest("two registers 'a' and 'b'", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(split, name),
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    input_gradients=True,
+                    sampler=sampler,
+                )
+                forward = qnn.forward(inputs, weights)
+                input_grad, weight_grad = qnn.backward(inputs, weights)
+                np.testing.assert_allclose(forward, expected_forward, atol=0.05)
+                np.testing.assert_allclose(input_grad, expected_input_grad, atol=0.06)
+                np.testing.assert_allclose(weight_grad, expected_weight_grad, atol=0.06)
+
+    def test_interpret_out_of_bounds(self):
+        """The interpret function returns an index that does not exist in the output."""
+        x_circuit = QuantumCircuit(2)
+        x_circuit.x(0)  # q0 = 1: the only outcome is "01", i.e. 1
+
+        input_param, weight_param = Parameter("input"), Parameter("weight")
+        circuit = QuantumCircuit(2)
+        circuit.ry(input_param, 0)
+        circuit.ry(weight_param, 1)
+        circuit.cx(0, 1)
+
+        for name, sampler in self._measurement_samplers().items():
+            with self.subTest("index too large", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(x_circuit, name),
+                    sampler=sampler,
+                    interpret=lambda _: 5,
+                    output_shape=4,
+                )
+                with self.assertRaisesRegex(QiskitMachineLearningError, "does not fit"):
+                    qnn.forward(None, None)
+
+            with self.subTest("negative index", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(x_circuit, name),
+                    sampler=sampler,
+                    interpret=lambda _: -1,
+                    output_shape=4,
+                )
+                with self.assertRaisesRegex(QiskitMachineLearningError, "does not fit"):
+                    qnn.forward(None, None)
+
+            with self.subTest("in the gradient", sampler=name):
+                qnn = SamplerQNN(
+                    circuit=self._transpile_for_runtime(circuit, name),
+                    input_params=[input_param],
+                    weight_params=[weight_param],
+                    sampler=sampler,
+                    interpret=lambda _: 5,
+                    output_shape=4,
+                )
+                with self.assertRaisesRegex(QiskitMachineLearningError, "does not fit"):
+                    qnn.backward([[0.3]], [0.8])
