@@ -373,26 +373,15 @@ class SamplerQNN(NeuralNetwork):
             # last resort
             return int(k)
 
-        # SamplerV2: get per-parameter-set counts
-        # Prefer pub.data.get_counts(i); fall back to alternatives if not available.
+        # The counts of all classical registers, one entry per parameter set (sample).
+        data = pub.join_data()
         for i in range(num_samples):
-            counts_i = None
-            # new API
-            if hasattr(pub, "data") and hasattr(pub.data, "get_counts"):
-                counts_i = pub.data.get_counts(i)
-            # alternative field names some builds expose
-            if (
-                counts_i is None
-                and hasattr(pub.data, "meas")
-                and hasattr(pub.data.meas, "get_counts")
-            ):
-                counts_i = pub.data.meas.get_counts(i)
+            # BitArray (any SamplerV2) and ExactProbNDArray (QMLSampler) both expose a shape
+            if len(getattr(data, "shape", ())) > 0:
+                counts_i = data.get_counts(i)
+            else:
+                counts_i = data.get_counts()
 
-            # absolute fallback (aggregated; avoids crash but will degrade accuracy)
-            if counts_i is None:
-                counts_i = pub.join_data().get_counts()
-
-            # normalize to probabilities
             total_shots = sum(counts_i.values())
             if total_shots == 0:
                 continue
