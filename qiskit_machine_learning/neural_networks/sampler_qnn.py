@@ -222,7 +222,9 @@ class SamplerQNN(NeuralNetwork):
 
         # Set gradient
         if gradient is None:
-            gradient = ParamShiftSamplerGradient(sampler=self.sampler, pass_manager=pass_manager)
+            # The circuit is already transpiled at this point if it needs to be, so the
+            # gradient must execute it as is and never transpile it a second time.
+            gradient = ParamShiftSamplerGradient(sampler=self.sampler)
         self.gradient = gradient
 
         self._input_gradients = input_gradients
