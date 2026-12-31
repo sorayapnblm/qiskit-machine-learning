@@ -68,18 +68,30 @@ class SamplerQNN(NeuralNetwork):
     can be used to interpret or map the sampler's raw output in a particular context (e.g. mapping
     the resulting bitstring to match the number of classes) via an ``interpret`` function.
 
+    The measurements of the circuit are handled as follows.
+
+    * **Circuit without measurements:** ``SamplerQNN`` measures the qubits of the circuit, so
+      that each bit-string has one bit per qubit, in the order of the qubits. If the circuit is
+      transpiled, its qubits are measured on the physical qubits where they are at the end of
+      the circuit, so the bit-strings are the same as for the circuit before transpilation.
+    * **Circuit with measurements:** the measurements are kept as they are, and each bit-string
+      is read as it is. For example, if a transpiled circuit is measured with ``measure_all()``,
+      the bit-strings describe all the qubits of the backend.
+
     The ``output_shape`` parameter defines the shape of the output array after applying the
     interpret function, and can be set following the guidelines below.
 
     * **Default behavior:** if no interpret function is provided, the default output_shape is
-      ``2**num_qubits``, which corresponds to the number of possible bit-strings for the given
-      number of qubits.
+      ``2**num_qubits``, where ``num_qubits`` is the number of qubits of the circuit before
+      transpilation. This corresponds to the number of possible bit-strings when these qubits
+      are measured. If the circuit measures more classical bits than that, an error is raised,
+      and an interpret function and an ``output_shape`` must be provided.
     * **Custom interpret function:** when using a custom interpret function, you must specify
       ``output_shape`` to match the expected output of the interpret function. For instance, if
       your interpret function maps bit-strings to two classes, you should set ``output_shape=2``.
-    * **Number of classical registers:** if you want to reshape the output by the number of
-      classical registers, set ``output_shape=2**circuit.num_clbits``. This is useful when
-      the number of classical registers differs from the number of qubits.
+    * **Number of classical bits:** to keep one output entry per measured outcome, for example
+      when the circuit measures more classical bits than it has qubits, set
+      ``interpret=lambda x: x`` and ``output_shape=2**circuit.num_clbits``.
     * **Tuple shape:** if the interpret function returns a tuple, ``output_shape`` should be a
       ``tuple`` that matches the dimensions of the interpreted output.
 
@@ -177,9 +189,9 @@ class SamplerQNN(NeuralNetwork):
                 of unsigned integers. These are used as new indices for the (potentially sparse)
                 output array. If the interpret function is ``None``, then an identity function will be
                 used by this neural network: ``lambda x: x`` (default).
-            output_shape: The output shape of the custom interpretation. For SamplerV1, it is ignored
-                if no custom interpret method is provided where the shape is taken to be
-                ``2^circuit.num_qubits``.
+            output_shape: The output shape of the custom interpretation. It is ignored if no custom
+                interpret method is provided, in which case the shape is ``2**num_qubits``, where
+                ``num_qubits`` is the number of qubits of the circuit before transpilation.
             gradient: An optional sampler gradient to be used for the backward pass. If ``None`` is
                 given, a default instance of
                 :class:`~qiskit_machine_learning.gradients.ParamShiftSamplerGradient` will be used.
@@ -188,9 +200,12 @@ class SamplerQNN(NeuralNetwork):
                 for a proper gradient computation when using
                 :class:`~qiskit_machine_learning.connectors.TorchConnector`.
             pass_manager: The pass manager to transpile the circuits, if necessary.
-                Defaults to ``None``, as some primitives do not need transpiled circuits.
+                Defaults to ``None``, as some primitives do not need transpiled circuits. The
+                circuit is transpiled once, when the network is created, and the default
+                gradient runs the transpiled circuit as it is.
         Raises:
-            QiskitMachineLearningError: Invalid parameter values.
+            QiskitMachineLearningError: Invalid parameter values, or, without an interpret
+                function, a circuit whose measured outcomes do not fit the output shape.
         """
         # Set primitive, provide default
         if sampler is None:
@@ -311,8 +326,12 @@ class SamplerQNN(NeuralNetwork):
             interpret: A callable that maps the measured integer to another unsigned integer or
                 tuple of unsigned integers. See constructor for more details.
             output_shape: The output shape of the custom interpretation. It is ignored if no custom
-                interpret method is provided where the shape is taken to be
-                ``2^circuit.num_qubits``.
+                interpret method is provided, in which case the shape is ``2**num_qubits``, where
+                ``num_qubits`` is the number of qubits of the circuit before transpilation.
+        Raises:
+            QiskitMachineLearningError: If, without an interpret function, the measured outcomes
+                of the circuit do not fit the output shape. In this case, the network is not
+                changed.
         """
 
         # derive target values to be used in computations
