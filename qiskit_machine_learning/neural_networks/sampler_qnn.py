@@ -422,6 +422,7 @@ class SamplerQNN(NeuralNetwork):
                     idx = (int(key),)
                 else:
                     idx = tuple(cast(Iterable[int], key))
+                self._check_index_fits_output(k_int, idx)
 
                 if self._sparse:
                     prob[(i, *idx)] += value
@@ -429,6 +430,14 @@ class SamplerQNN(NeuralNetwork):
                     prob[(i, *idx)] += value
 
         return prob.to_coo() if self._sparse else prob
+
+    def _check_index_fits_output(self, outcome: int, idx: tuple[int, ...]) -> None:
+        """Raise a clear error if the interpreted outcome has no entry in the output."""
+        if any(not 0 <= i < dim for i, dim in zip(idx, self._output_shape)):
+            raise QiskitMachineLearningError(
+                f"Outcome {outcome} is interpreted as {idx}, which does not fit the output shape "
+                f"{self._output_shape}. Check the interpret function and the output_shape."
+            )
 
     def _postprocess_gradient(
         self, num_samples: int, results: SamplerGradientResult
@@ -473,11 +482,12 @@ class SamplerQNN(NeuralNetwork):
                     # interpret integer and construct key
                     key = self._interpret(k)
                     if isinstance(key, Integral):
-                        key = (sample, int(key), grad_index)
+                        idx: tuple[int, ...] = (int(key),)
                     else:
                         # if key is an array-type, cast to hashable tuple
-                        key = tuple(cast(Iterable[int], key))
-                        key = (sample, *key, grad_index)
+                        idx = tuple(cast(Iterable[int], key))
+                    self._check_index_fits_output(k, idx)
+                    key = (sample, *idx, grad_index)
 
                     # store value for inputs or weights gradients
                     if self._input_gradients:
