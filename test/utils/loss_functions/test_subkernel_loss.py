@@ -54,6 +54,24 @@ class TestSubKernelLossFunctions(QiskitMachineLearningTestCase):
 
         self.labels = np.array([0, 0, 0, 0, 0, 0, 1, 1, 1, 1])
 
+    def test_binary_sampling_only(self):
+        """A third class must not silently disappear from the sampled batches."""
+        for labels in (np.zeros(6), np.repeat([0, 1, 2], 2)):
+            with self.subTest(labels=labels):
+                with self.assertRaisesRegex(ValueError, "exactly two classes"):
+                    BatchedSubKernelSVCLoss(self.data[:6], labels, sub_kernel_size=3)
+
+    def test_reject_multiclass_fold(self):
+        """Reject a changed fold before replacing the previous sampling pools."""
+        loss = BatchedSubKernelSVCLoss(self.data, self.labels, sub_kernel_size=3)
+        labels = np.repeat([0, 1, 2], 2)
+        kernel = MagicMock()
+        kernel.evaluate.return_value = np.eye(3)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "exactly two classes"):
+                loss.evaluate([], kernel, self.data[:6], labels)
+        np.testing.assert_array_equal(loss.labels, self.labels)
+
     def test_sample_counts_preserve_ratio(self):
         """Test sample counts preserve the class ratio."""
         loss = BatchedSubKernelSVCLoss(self.data, self.labels, sub_kernel_size=5)

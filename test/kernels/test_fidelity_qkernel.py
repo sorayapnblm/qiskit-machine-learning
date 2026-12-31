@@ -17,7 +17,9 @@ from __future__ import annotations
 import functools
 import itertools
 import unittest
+from io import BytesIO
 from typing import Sequence
+from unittest.mock import patch
 
 from test import QiskitMachineLearningTestCase
 
@@ -25,13 +27,14 @@ import numpy as np
 from ddt import ddt, idata, unpack
 from sklearn.svm import SVC
 
-from qiskit import QuantumCircuit
+from qiskit import QuantumCircuit, qpy
 from qiskit.circuit import Parameter
 from qiskit.circuit.library import z_feature_map, zz_feature_map
+from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 
 from qiskit_machine_learning.primitives import QMLSampler as Sampler
 from qiskit_machine_learning.algorithm_job import AlgorithmJob
-from qiskit_machine_learning.kernels import FidelityQuantumKernel
+from qiskit_machine_learning.kernels import FidelityQuantumKernel, FidelityStatevectorKernel
 from qiskit_machine_learning.state_fidelities import (
     BaseStateFidelity,
     ComputeUncompute,
@@ -74,6 +77,29 @@ class TestFidelityQuantumKernel(QiskitMachineLearningTestCase):
             "z_fm": self.feature_map,
             "no_fm": self.zz_feature_map,
         }
+
+    def test_transpiled_kernel_qpy_binding(self):
+        """A serialized ZZ fidelity circuit must still bind both samples independently."""
+        pm = generate_preset_pass_manager(optimization_level=1, basis_gates=["u", "cx"])
+        fidelity = ComputeUncompute(self.sampler, pass_manager=pm)
+        kernel = FidelityQuantumKernel(feature_map=self.zz_feature_map, fidelity=fidelity)
+        reference = FidelityStatevectorKernel(feature_map=self.zz_feature_map)
+        samples = self.sample_train[:2]
+
+        run = self.sampler.run
+
+        def run_serialized(pubs, **options):
+            circuits, values = zip(*pubs)
+            stream = BytesIO()
+            qpy.dump(list(circuits), stream)
+            stream.seek(0)
+            return run(list(zip(qpy.load(stream), values)), **options)
+
+        with patch.object(self.sampler, "run", side_effect=run_serialized) as serialized:
+            actual = kernel.evaluate(samples, self.sample_test)
+            serialized.assert_called_once()
+        expected = reference.evaluate(samples, self.sample_test)
+        np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=1e-10)
 
     def test_svc_callable(self):
         """Test callable kernel in sklearn."""

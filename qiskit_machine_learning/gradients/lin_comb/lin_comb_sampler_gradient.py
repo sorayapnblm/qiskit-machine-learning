@@ -138,10 +138,9 @@ class LinCombSamplerGradient(BaseSamplerGradient):
         # Run the single job with all circuits.
         if self._pass_manager is None:
             circs = job_circuits
-            _len_quasi_dist = 2 ** job_circuits[0].num_qubits
         else:
             circs = self._pass_manager.run(job_circuits)
-            _len_quasi_dist = 2 ** circs[0].layout._input_qubit_count
+        _len_quasi_dist = 2 ** job_circuits[0].num_qubits
         circ_params = [(circs[i], job_param_values[i]) for i in range(len(job_param_values))]
         job = self._sampler.run(circ_params)
         try:

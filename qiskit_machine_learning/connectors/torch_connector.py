@@ -88,16 +88,17 @@ else:
 CHAR_LIMIT = 26
 
 
-def _get_einsum_signature(n_dimensions: int, for_weights: bool = False) -> str:
+def _get_einsum_signature(
+    n_dimensions: int, for_weights: bool = False, n_batch_dims: int = 1
+) -> str:
     """
     Generate an Einstein summation signature for a given number of dimensions and return type.
 
     Args:
         n_dimensions (int): The number of dimensions for the summation.
         for_weights (bool): If True, the return signature includes only the
-            last index as the output. If False, the return signature includes
-            all input indices except the last one. Defaults to False.
-
+            last index as the output. Defaults to False.
+        n_batch_dims (int): Number of leading batch axes to preserve for input gradients.
 
     Returns:
         str: The Einstein summation signature.
@@ -116,7 +117,7 @@ def _get_einsum_signature(n_dimensions: int, for_weights: bool = False) -> str:
     if for_weights:
         return f"{trace[:-1]},{trace:s}->{trace[-1]}"
 
-    return f"{trace[:-1]},{trace:s}->{trace[0] + trace[2:]}"
+    return f"{trace[:-1]},{trace:s}->{trace[:n_batch_dims] + trace[-1]}"
 
 
 @_optionals.HAS_TORCH.require_in_instance
@@ -178,7 +179,7 @@ class _TorchNNFunction(Function):
 
             # todo: replace output type from DOK to COO?
             result = cast(COO, cast(SparseArray, result).asformat("coo"))
-            result_tensor = torch.sparse_coo_tensor(result.coords, result.data)
+            result_tensor = torch.sparse_coo_tensor(result.coords, result.data, result.shape)
 
         else:
             if neural_network.sparse:
@@ -224,14 +225,18 @@ class _TorchNNFunction(Function):
             )
 
         # ensure same shape for single observations and batch mode
-        if len(grad_output.shape) == 1:
-            grad_output = grad_output.view(1, -1)
+        n_batch_dims = input_data.ndim - 1
+        if n_batch_dims == 0:
+            grad_output = grad_output.unsqueeze(0)
+        if ctx.sparse:
+            grad_output = grad_output.to_sparse().coalesce()
 
         # evaluate QNN gradient
         input_grad, weights_grad = neural_network.backward(
             input_data.detach().cpu().numpy(), weights.detach().cpu().numpy()
         )
         if input_grad is not None:
+            signature = _get_einsum_signature(input_grad.ndim, n_batch_dims=n_batch_dims)
             if ctx.sparse:
                 if neural_network.sparse:
                     _optionals.HAS_SPARSE.require_now("Sparse")
@@ -251,12 +256,12 @@ class _TorchNNFunction(Function):
                     # able to do back-prop in a batched manner.
                     # Pytorch does not support sparse einsum, so we rely on Sparse.
                     # pylint: disable=no-member
-                    n_dimension = max(grad_coo.ndim, input_grad.ndim)
-                    signature = _get_einsum_signature(n_dimension)
                     input_grad = sparse.einsum(signature, grad_coo, input_grad)
 
                     # return sparse gradients
-                    input_grad = torch.sparse_coo_tensor(input_grad.coords, input_grad.data)
+                    input_grad = torch.sparse_coo_tensor(
+                        input_grad.coords, input_grad.data, input_data.shape
+                    )
                 else:
                     # this exception should never happen
                     raise RuntimeError(
@@ -270,8 +275,6 @@ class _TorchNNFunction(Function):
                 input_grad = torch.as_tensor(input_grad, dtype=torch.float)
 
                 # same as above
-                n_dimension = max(grad_output.detach().cpu().ndim, input_grad.ndim)
-                signature = _get_einsum_signature(n_dimension)
                 input_grad = torch.einsum(signature, grad_output.detach().cpu(), input_grad)
 
             # place the resulting tensor to the device where they were stored
@@ -300,7 +303,9 @@ class _TorchNNFunction(Function):
                     weights_grad = sparse.einsum(signature, grad_coo, weights_grad)
 
                     # return sparse gradients
-                    weights_grad = torch.sparse_coo_tensor(weights_grad.coords, weights_grad.data)
+                    weights_grad = torch.sparse_coo_tensor(
+                        weights_grad.coords, weights_grad.data, weights.shape
+                    )
                 else:
                     # this exception should never happen
                     raise RuntimeError(

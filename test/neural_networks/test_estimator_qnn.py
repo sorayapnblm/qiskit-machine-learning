@@ -405,6 +405,26 @@ class TestEstimatorQNNV2(QiskitMachineLearningTestCase):
         )
         self._test_network_passes(estimator_qnn, CASE_DATA["no_parameters"])
 
+    def test_default_observable_with_layout(self):
+        """The default Z and its derivative must follow the logical qubit."""
+        pm = generate_preset_pass_manager(
+            backend=self.backend, optimization_level=0, initial_layout=[1]
+        )
+        angle = Parameter("x")
+        circuit = QuantumCircuit(1)
+        circuit.ry(angle, 0)
+        qnn = EstimatorQNN(
+            circuit=circuit,
+            input_params=[angle],
+            input_gradients=True,
+            pass_manager=pm,
+            default_precision=0,
+        )
+        self.assertEqual(qnn.num_virtual_qubits, 1)
+        np.testing.assert_allclose(qnn.forward([[0], [np.pi]], []), [[1], [-1]])
+        grad, _ = qnn.backward([[np.pi / 2]], [])
+        np.testing.assert_allclose(grad, [[[-1]]])
+
     def test_default_observables(self):
         """Test Estimator QNN with default observables."""
         params = [Parameter("input1"), Parameter("weight1")]

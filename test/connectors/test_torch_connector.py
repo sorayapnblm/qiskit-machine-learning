@@ -21,6 +21,7 @@ from test.connectors.test_torch import TestTorch
 import numpy as np
 from ddt import ddt, data, unpack, idata
 from qiskit import QuantumCircuit
+from qiskit.circuit import Parameter
 from qiskit.circuit.library import real_amplitudes, z_feature_map
 from qiskit.quantum_info import SparsePauliOp
 
@@ -254,11 +255,51 @@ class TestTorchConnector(TestTorch):
         self._validate_backward(model)
         self._validate_backward_automatically(model)
 
+    @data(False, True)
+    def test_batched_input_gradients(self, sparse):
+        """Differentiate a weighted sum over both output axes for each sample."""
+        import torch
+
+        x, w = Parameter("x"), Parameter("w")
+        circuit = QuantumCircuit(2)
+        circuit.ry(x, 0)
+        circuit.ry(w, 1)
+        qnn = SamplerQNN(
+            circuit=circuit,
+            input_params=[x],
+            weight_params=[w],
+            interpret=lambda k: divmod(k, 2),
+            output_shape=(2, 2),
+            input_gradients=True,
+            sparse=sparse,
+        )
+        model = TorchConnector(qnn, initial_weights=[0.4]).to(self._device)
+        for shape in [(1,), (1, 2, 1), (2, 3, 1)]:
+            with self.subTest(shape=shape):
+                model.zero_grad()
+                inputs = torch.full(shape, 0.7, device=self._device, requires_grad=True)
+                output = model(inputs)
+                scale = torch.arange(1, inputs.numel() + 1, device=self._device)
+                # E[2 * bit1 + bit0] = 2 sin^2(w/2) + sin^2(x/2).
+                scores = torch.arange(4, device=self._device).view(2, 2)
+                grad = scale.reshape(*shape[:-1], 1, 1) * scores
+                grad = grad.to(output.dtype)
+                if sparse:
+                    # COO gradients may contain duplicate entries.
+                    half = (grad / 2).to_sparse()
+                    grad = torch.sparse_coo_tensor(
+                        half.indices().repeat(1, 2), half.values().repeat(2), half.shape
+                    )
+                output.backward(grad)
+                expected = scale.reshape(shape) * np.sin(0.7) / 2
+                torch.testing.assert_close(inputs.grad.to_dense(), expected)
+                expected_weight = (scale.sum() * np.sin(0.4)).reshape(1)
+                torch.testing.assert_close(model.weight.grad.to_dense(), expected_weight)
+
     def _create_convolutional_layer(
         self, input_channel: int, output_channel: int, num_qubits: int, num_weight: int
     ):
         import torch
-        from qiskit.circuit import Parameter
 
         class ConvolutionalLayer(torch.nn.Module):
             """

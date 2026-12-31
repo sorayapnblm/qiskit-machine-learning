@@ -109,10 +109,8 @@ class SPSASamplerGradient(BaseSamplerGradient):
         # Run the single job with all circuits.
         if self._pass_manager is None:
             _circs = job_circuits
-            _len_quasi_dist = 2 ** job_circuits[0].num_qubits
         else:
             _circs = self._pass_manager.run(job_circuits)
-            _len_quasi_dist = 2 ** _circs[0].layout._input_qubit_count
         _circ_params = [(_circs[i], job_param_values[i]) for i in range(len(job_param_values))]
         job = self._sampler.run(_circ_params)
         try:
@@ -133,8 +131,7 @@ class SPSASamplerGradient(BaseSamplerGradient):
                 _total_shots = sum(_bitstring_counts.values())
                 _probabilities = {k: v / _total_shots for k, v in _bitstring_counts.items()}
                 # Convert to quasi-probabilities
-                _counts = QuasiDistribution(_probabilities)
-                _result.append({k: v for k, v in _counts.items() if int(k) < _len_quasi_dist})
+                _result.append(QuasiDistribution(_probabilities))
                 result = [{key: d[key] for key in sorted(d)} for d in _result]
 
             for j, (dist_plus, dist_minus) in enumerate(zip(result[: n // 2], result[n // 2 :])):

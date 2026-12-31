@@ -18,6 +18,7 @@ from typing import Sequence, Optional
 
 import numpy as np
 from sklearn.svm import SVC, SVR
+from sklearn.utils.validation import column_or_1d
 
 # Prevent circular dependencies caused from type checking
 from ...kernels import TrainableKernel
@@ -132,6 +133,7 @@ class BatchedSubKernelSVCLoss(SVCLoss):
     r"""
     This class evaluates an average SVC loss over batches of randomly sampled sub-kernels.
 
+    Sub-kernel sampling requires exactly two classes in each training fold.
     Each evaluation samples ``batch_size`` number of sub-kernels with each sub-kernel containing
     ``sub_kernel_size`` number of data points. Each sub-kernel aims to preserve the same class
     ratio as the full dataset while still ensuring each class is represented within a kernel at
@@ -171,12 +173,16 @@ class BatchedSubKernelSVCLoss(SVCLoss):
 
     def _reset_sampling(self, data: np.ndarray, labels: np.ndarray) -> None:
         """Build the sampling pools for the current training fold."""
+        unique_labels, label_counts = np.unique(labels, return_counts=True)
+        if self.sub_kernel_size is not None and len(unique_labels) != 2:
+            raise ValueError("Sub-kernel sampling requires exactly two classes.")
+
         # Compare values across evaluations, including when callers reuse array buffers.
         self.data = data.copy() if self.sub_kernel_size is not None else data
         self.labels = labels.copy() if self.sub_kernel_size is not None else labels
         self.data_idxs = list(range(len(data)))
 
-        self.unique_labels, self.label_counts = np.unique(labels, return_counts=True)
+        self.unique_labels, self.label_counts = unique_labels, label_counts
         self.class_idxs = {
             label: np.flatnonzero(self.labels == label) for label in self.unique_labels
         }
@@ -316,6 +322,8 @@ class SVRLoss(KernelLoss):
         data: np.ndarray,
         labels: np.ndarray,
     ) -> float:
+        labels = column_or_1d(labels)
+
         # Bind training parameters
         quantum_kernel.assign_training_parameters(parameter_values)
 
@@ -370,6 +378,8 @@ class MSRLoss(KernelLoss):
         data: np.ndarray,
         labels: np.ndarray,
     ) -> float:
+        labels = column_or_1d(labels)
+
         # Bind training parameters
         quantum_kernel.assign_training_parameters(parameter_values)
 
@@ -410,6 +420,8 @@ class MARLoss(KernelLoss):
         data: np.ndarray,
         labels: np.ndarray,
     ) -> float:
+        labels = column_or_1d(labels)
+
         # Bind training parameters
         quantum_kernel.assign_training_parameters(parameter_values)
 
@@ -451,6 +463,8 @@ class HuberLoss(KernelLoss):
         data: np.ndarray,
         labels: np.ndarray,
     ) -> float:
+        labels = column_or_1d(labels)
+
         # Bind training parameters
         quantum_kernel.assign_training_parameters(parameter_values)
 

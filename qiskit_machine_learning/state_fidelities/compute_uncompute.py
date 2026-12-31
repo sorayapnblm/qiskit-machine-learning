@@ -28,6 +28,7 @@ from qiskit.transpiler.passmanager import PassManager
 
 from ..algorithm_job import AlgorithmJob
 from ..exceptions import AlgorithmError
+from ..utils.adjust_num_qubits import _num_virtual_qubits
 from .base_state_fidelity import BaseStateFidelity
 from .state_fidelity_result import StateFidelityResult
 
@@ -168,10 +169,7 @@ class ComputeUncompute(BaseStateFidelity):
         sampler_job = self._sampler.run(
             [(circuits[i], values[i]) for i in range(len(circuits))], **opts.__dict__
         )
-        if hasattr(circuits[0].layout, "_input_qubit_count"):
-            _len_quasi_dist = circuits[0].layout._input_qubit_count
-        else:
-            _len_quasi_dist = circuits[0].num_qubits
+        _len_quasi_dist = _num_virtual_qubits(circuits[0])
         local_opts = opts.__dict__
         return AlgorithmJob(
             ComputeUncompute._call,
@@ -193,6 +191,16 @@ class ComputeUncompute(BaseStateFidelity):
         try:
             result = job.result()
         except Exception as exc:
+            message = str(exc)
+
+            if "Cannot bind following parameters not present in expression" in message and (
+                "QpyError" in message or "Circuit deserialization error" in message
+            ):
+                raise AlgorithmError(
+                    "Sampler job failed during circuit deserialization while binding parameters. "
+                    "See https://github.com/stfc/qiskit-machine-learning/issues/1042"
+                ) from exc
+
             raise AlgorithmError("Sampler job failed!") from exc
 
         quasi_dists = _post_process_v2(result, num_virtual_qubits)

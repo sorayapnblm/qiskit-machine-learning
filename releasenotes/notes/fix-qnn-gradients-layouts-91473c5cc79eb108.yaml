@@ -1,0 +1,19 @@
+---
+fixes:
+  - |
+    Fixed input gradients in :class:`~qiskit_machine_learning.connectors.TorchConnector`
+    for inputs with multiple batch axes and networks with multidimensional outputs.
+    Sparse gradients now preserve the input shape and combine duplicate entries.
+  - |
+    Fixed :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` results for
+    nontrivial qubit layouts. Probabilities and gradients now use the same classical
+    measurement order across registers and parameter values.
+  - |
+    Fixed the default observable and its gradient in
+    :class:`~qiskit_machine_learning.neural_networks.EstimatorQNN` when a pass
+    manager maps the logical qubits to different physical positions.
+  - |
+    Fixed :class:`~qiskit_machine_learning.algorithms.QBayesian` initialization with
+    a pass manager that leaves the circuit without a layout.
+  - |
+    Removed extra quotes around machine learning warning messages.

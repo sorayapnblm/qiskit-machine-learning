@@ -1,6 +1,7 @@
 # This code is part of a Qiskit project.
 #
-# (C) Copyright IBM 2021, 2025.
+# (C) Copyright IBM 2021, 2026.
+# (C) Copyright UKRI-STFC (Hartree Centre) 2026.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -55,6 +56,7 @@ jobs:
             setup.py
             requirements.txt
             requirements-dev.txt
+            constraints.txt
       - uses: ./.github/actions/install-main-dependencies
         with:
           os: ${{ matrix.os }}
@@ -133,10 +135,12 @@ jobs:
             setup.py
             requirements.txt
             requirements-dev.txt
+            constraints.txt
       - uses: ./.github/actions/install-main-dependencies
         with:
           os: ${{ matrix.os }}
           python-version: ${{ matrix.python-version }}
+          qiskit-main: "false"
         if: ${{ !startsWith(github.ref, 'refs/heads/stable') && !startsWith(github.base_ref, 'stable/') }}
       - uses: ./.github/actions/install-machine-learning
       - run: make lint
@@ -149,7 +153,7 @@ jobs:
         with:
           os: ${{ matrix.os }}
           event-name: ${{ github.event_name }}
-          run-slow: ${{ contains(github.event.pull_request.labels.*.name, 'run_slow') }}
+          run-slow: ${{ contains(github.event.pull_request.labels.*.name, 'run_slow 🐢') }}
           python-version: ${{ matrix.python-version }}
         if: ${{ !cancelled() }}
       - name: Deprecation Messages
@@ -172,7 +176,7 @@ jobs:
           PYTHONWARNINGS: default
         run: |
           pip uninstall -y torch sparse
-          if [ "${{ github.event_name }}" == "schedule" ] || [ "${{ contains(github.event.pull_request.labels.*.name, 'run_slow') }}" == "true" ]; then
+          if [ "${{ github.event_name }}" == "schedule" ] || [ "${{ contains(github.event.pull_request.labels.*.name, 'run_slow 🐢') }}" == "true" ]; then
               export QISKIT_TESTS="run_slow"
           fi
           stestr --test-path test run
@@ -197,10 +201,12 @@ jobs:
             setup.py
             requirements.txt
             requirements-dev.txt
+            constraints.txt
       - uses: ./.github/actions/install-main-dependencies
         with:
           os: ${{ matrix.os }}
           python-version: ${{ matrix.python-version }}
+          qiskit-main: "false"
         if: ${{ !startsWith(github.ref, 'refs/heads/stable') && !startsWith(github.base_ref, 'stable/') }}
       - uses: ./.github/actions/install-machine-learning
       - name: Install Dependencies
@@ -301,7 +307,7 @@ jobs:
           path: /tmp/w314
 
       - name: Install Dependencies
-        run: pip install -U "coverage[toml]" coveralls diff-cover
+        run: pip install -U -c constraints.txt "coverage[toml]" coveralls diff-cover
         shell: bash
 
       - name: Combined Deprecation Messages

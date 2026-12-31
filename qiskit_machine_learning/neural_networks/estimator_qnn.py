@@ -32,6 +32,7 @@ from ..gradients import (
     EstimatorGradientResult,
     ParamShiftEstimatorGradient,
 )
+from ..utils.adjust_num_qubits import _num_virtual_qubits
 from .neural_network import NeuralNetwork
 
 
@@ -144,25 +145,20 @@ class EstimatorQNN(NeuralNetwork):
 
         self.estimator = estimator
 
-        if hasattr(circuit.layout, "_input_qubit_count"):
-            self.num_virtual_qubits = circuit.layout._input_qubit_count
-        else:
-            if pass_manager is None:
-                self.num_virtual_qubits = circuit.num_qubits
-            else:
-                circuit = pass_manager.run(circuit)
-                if hasattr(circuit.layout, "_input_qubit_count"):
-                    self.num_virtual_qubits = circuit.layout._input_qubit_count
-                else:
-                    self.num_virtual_qubits = circuit.num_qubits
-
+        logical_circuit = None
+        if circuit.layout is None and pass_manager is not None:
+            if gradient is None and observables is None:
+                logical_circuit = circuit
+            circuit = pass_manager.run(circuit)
+        self.num_virtual_qubits = _num_virtual_qubits(circuit)
         self._org_circuit = circuit
 
         if observables is None:
-            observables = SparsePauliOp.from_sparse_list(
-                [("Z" * self.num_virtual_qubits, range(self.num_virtual_qubits), 1)],
-                num_qubits=self.circuit.num_qubits,
-            )
+            logical_z = SparsePauliOp("Z" * self.num_virtual_qubits)
+            observables = logical_z.apply_layout(circuit.layout)
+            if logical_circuit is not None:
+                # The default gradient transpiles the shifted circuits and maps the observable.
+                self._gradient_observables = (logical_z,)
 
         if isinstance(observables, BaseOperator):
             observables = (observables,)
@@ -190,6 +186,10 @@ class EstimatorQNN(NeuralNetwork):
         )
 
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
+        if logical_circuit is not None:
+            self._gradient_circuit = self._reparameterize_circuit(
+                logical_circuit, input_params, weight_params
+            )
 
     @property
     def circuit(self) -> QuantumCircuit:
@@ -284,8 +284,10 @@ class EstimatorQNN(NeuralNetwork):
             num_observables = self.output_shape[0]
             num_circuits = num_samples * num_observables
 
-            circuits = [self._circuit] * num_circuits
-            observables = [op for op in self._observables for _ in range(num_samples)]
+            circuit = getattr(self, "_gradient_circuit", self._circuit)
+            gradient_ops = getattr(self, "_gradient_observables", self._observables)
+            circuits = [circuit] * num_circuits
+            observables = [op for op in gradient_ops for _ in range(num_samples)]
             param_values = np.tile(parameter_values, (num_observables, 1))
 
             job = None
@@ -295,7 +297,7 @@ class EstimatorQNN(NeuralNetwork):
                 job = self.gradient.run(circuits, observables, param_values)
 
             elif len(parameter_values[0]) > self._num_inputs:
-                params = [self._circuit.parameters[self._num_inputs :]] * num_circuits
+                params = [circuit.parameters[self._num_inputs :]] * num_circuits
                 job = self.gradient.run(circuits, observables, param_values, parameters=params)
 
             if job is not None:

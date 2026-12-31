@@ -59,6 +59,7 @@ class PegasosQKA(PegasosQSVC):
             seed=seed,
         )
 
+        self.initial_thetas = initial_thetas
         if initial_thetas is None:
             self._theta = np.zeros(quantum_kernel.num_training_parameters)
         else:

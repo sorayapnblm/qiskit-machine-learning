@@ -21,6 +21,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import QuantumRegister
 
 from qiskit.providers.fake_provider import GenericBackendV2
+from qiskit.transpiler import PassManager
 from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
 from qiskit_ibm_runtime import SamplerV2, Session
 from qiskit_ibm_runtime.options import SamplerOptions, SimulatorOptions
@@ -79,6 +80,12 @@ class TestQBayesianInference(QiskitMachineLearningTestCase):
         # P(C|B,A)
         qc.mcry(theta_c_ba, [qr_a[0], qr_b[0]], qr_c[0])
         return qc
+
+    def test_pass_manager_without_layout(self):
+        """A pass manager need not assign a physical layout."""
+        circuit = self._create_bayes_net()
+        model = QBayesian(circuit, pass_manager=PassManager())
+        self.assertEqual(model.num_virtual_qubits, circuit.num_qubits)
 
     def test_rejection_sampling(self):
         """Test rejection sampling with different amount of evidence"""

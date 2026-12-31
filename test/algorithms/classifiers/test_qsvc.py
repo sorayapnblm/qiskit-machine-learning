@@ -97,7 +97,7 @@ class TestQSVC(QiskitMachineLearningTestCase):
     def test_with_kernel_parameter(self):
         """Test QSVC with the `kernel` argument."""
         quantum_kernel = FidelityQuantumKernel(feature_map=zz_feature_map(2))
-        with self.assertWarns(QiskitMachineLearningWarning):
+        with self.assertWarnsRegex(QiskitMachineLearningWarning, "^'kernel' argument"):
             QSVC(quantum_kernel=quantum_kernel, kernel=1)
 
     def test_precomputed(self):

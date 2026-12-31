@@ -20,8 +20,12 @@ import unittest
 from test import QiskitMachineLearningTestCase
 
 import numpy as np
+from sklearn.base import clone
 from sklearn.datasets import make_blobs
+from sklearn.exceptions import NotFittedError
+from sklearn.metrics import get_scorer
 from sklearn.preprocessing import MinMaxScaler
+from sklearn.utils.validation import check_is_fitted
 
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import z_feature_map
@@ -128,7 +132,7 @@ class TestPegasosQSVC(QiskitMachineLearningTestCase):
         pegasos_qsvc.fit(self.sample_train, self.label_train)
         decision_function = pegasos_qsvc.decision_function(self.sample_test)
 
-        self.assertTrue(np.all((decision_function > 0) == (self.label_test == 0)))
+        self.assertTrue(np.all((decision_function > 0) == (self.label_test == 1)))
 
     def test_qsvc_4d(self):
         """Test PegasosQSVC with 4-dimensional input data"""
@@ -167,6 +171,35 @@ class TestPegasosQSVC(QiskitMachineLearningTestCase):
         probabilities = classifier.predict_proba(kernel)
         np.testing.assert_array_equal(predictions, labels)
         np.testing.assert_array_equal(np.unique(labels)[probabilities.argmax(axis=1)], predictions)
+
+    def test_sklearn_scorers(self):
+        """Binary scores favor the second sorted class, regardless of training order."""
+        kernel = np.eye(2)
+        labels = np.array([7, -3])
+        classifier = PegasosQSVC(precomputed=True, C=1000, num_steps=100, seed=42)
+        classifier.fit(kernel, labels)
+
+        np.testing.assert_array_equal(classifier.classes_, [-3, 7])
+        np.testing.assert_array_equal(classifier.decision_function(kernel), [1, -1])
+        self.assertEqual(get_scorer("accuracy")(classifier, kernel, labels), 1.0)
+        self.assertEqual(get_scorer("roc_auc")(classifier, kernel, labels), 1.0)
+        self.assertAlmostEqual(
+            get_scorer("neg_log_loss")(classifier, kernel, labels), -np.log1p(np.exp(-1))
+        )
+
+    def test_fitted_state(self):
+        """Cloning or resetting the classifier must not expose fitted labels."""
+        classifier = PegasosQSVC(precomputed=True, num_steps=10, seed=42)
+        classifier.fit(np.eye(2), np.array(["b", "a"]))
+        check_is_fitted(classifier)
+        np.testing.assert_array_equal(classifier.predict(np.zeros((1, 2))), ["b"])
+
+        unfitted = clone(classifier)
+        classifier.num_steps = 20
+        for model in (unfitted, classifier):
+            with self.assertRaises(NotFittedError):
+                check_is_fitted(model)
+            self.assertFalse(hasattr(model, "classes_"))
 
     def test_change_kernel(self):
         """Test QSVC with FidelityQuantumKernel later"""

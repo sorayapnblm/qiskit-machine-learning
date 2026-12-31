@@ -22,6 +22,13 @@ from ..exceptions import QiskitMachineLearningError
 from ..utils.deprecation import issue_deprecation_msg
 
 
+def _num_virtual_qubits(circuit: QuantumCircuit) -> int:
+    """Return the input width, excluding ancillas added by transpilation."""
+    if circuit.layout is None:
+        return circuit.num_qubits
+    return len(circuit.layout.final_index_layout(filter_ancillas=True))
+
+
 # pylint: disable=invalid-name
 def derive_num_qubits_feature_map_ansatz(
     num_qubits: int | None = None,

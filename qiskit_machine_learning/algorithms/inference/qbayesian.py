@@ -25,6 +25,7 @@ from qiskit.quantum_info import Statevector
 from qiskit.transpiler.passmanager import BasePassManager
 
 from qiskit_machine_learning.primitives import QMLSampler as Sampler
+from qiskit_machine_learning.utils.adjust_num_qubits import _num_virtual_qubits
 
 
 class QBayesian:
@@ -100,14 +101,7 @@ class QBayesian:
 
         self._sampler = sampler
 
-        if hasattr(circuit.layout, "_input_qubit_count"):
-            self.num_virtual_qubits = circuit.layout._input_qubit_count
-        else:
-            if pass_manager is None:
-                self.num_virtual_qubits = circuit.num_qubits
-            else:
-                circuit = pass_manager.run(circuit)
-                self.num_virtual_qubits = circuit.layout._input_qubit_count
+        self.num_virtual_qubits = _num_virtual_qubits(circuit)
         self._pass_manager = pass_manager
 
         # Label of register mapped to its qubit
