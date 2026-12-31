@@ -242,6 +242,7 @@ class SamplerQNN(NeuralNetwork):
             circuit = self._add_measurements(circuit)
         # Otherwise the user's measurements are used as they are.
         self._circuit = self._reparameterize_circuit(circuit, input_params, weight_params)
+        self._check_outcomes_fit_output(self._output_shape, self._custom_interpret)
 
     @staticmethod
     def _add_measurements(circuit: QuantumCircuit) -> QuantumCircuit:
@@ -262,6 +263,21 @@ class SamplerQNN(NeuralNetwork):
         for index, position in enumerate(positions):
             circuit.measure(position, creg[index])
         return circuit
+
+    def _check_outcomes_fit_output(
+        self, output_shape: tuple[int, ...], custom_interpret: bool
+    ) -> None:
+        """Without a custom interpret function, every measured outcome needs its own entry."""
+        if not hasattr(self, "_circuit") or custom_interpret:
+            return
+        num_outcomes = 2**self._circuit.num_clbits
+        if num_outcomes > output_shape[0]:
+            raise QiskitMachineLearningError(
+                f"The circuit measures {self._circuit.num_clbits} classical bits, which gives "
+                f"{num_outcomes} possible outcomes, but the output shape is {output_shape}. "
+                "Provide an interpret function and an output_shape, or remove the measurements "
+                "so that SamplerQNN measures the circuit's qubits itself."
+            )
 
     @property
     def circuit(self) -> QuantumCircuit:
@@ -300,7 +316,11 @@ class SamplerQNN(NeuralNetwork):
         """
 
         # derive target values to be used in computations
-        self._output_shape = self._compute_output_shape(interpret, output_shape)
+        output_shape_ = self._compute_output_shape(interpret, output_shape)
+        # Check before changing anything, so that a rejected call leaves the network unchanged
+        self._check_outcomes_fit_output(output_shape_, interpret is not None)
+        self._output_shape = output_shape_
+        self._custom_interpret = interpret is not None
         self._interpret = interpret if interpret is not None else lambda x: x
 
     def _compute_output_shape(
