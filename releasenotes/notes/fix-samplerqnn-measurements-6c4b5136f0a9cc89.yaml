@@ -1,36 +1,24 @@
 ---
 fixes:
   - |
-    Fixed incorrect results from
-    :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` for circuits
-    measured before transpilation. ``SamplerQNN`` now reads the bit-strings of
-    existing measurements as they are, without reinterpreting them with the
-    layout. If the circuit has no measurements,
-    it measures each virtual qubit at its physical location in
-    the final layout. This also fixes the default gradient for transpiled
-    circuits without measurements. The regression was introduced in 0.9.1 by
-    the fix for `#1040 <https://github.com/stfc/qiskit-machine-learning/issues/1040>`__
-    and also affected :class:`~qiskit_machine_learning.algorithms.VQC` when a
-    ``pass_manager`` was supplied. See
-    `#1076 <https://github.com/stfc/qiskit-machine-learning/issues/1076>`__.
-  - |
     The default gradient in
     :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` now uses the
     circuit already transpiled by the supplied ``pass_manager``. Transpiling
     it again caused the backward pass to fail when the pass manager set an
-    initial layout.
+    initial layout, which also affected
+    :class:`~qiskit_machine_learning.algorithms.VQC` with a ``pass_manager``.
   - |
-    :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` and
-    :class:`~qiskit_machine_learning.gradients.ParamShiftSamplerGradient`
-    now read counts from all classical registers, regardless of their names.
-    Previously, ``SamplerQNN`` summed counts across samples when the register
-    had a name other than ``meas``, and ``ParamShiftSamplerGradient`` failed
-    when measurements spanned multiple registers.
-  - |
-    Fixed :class:`~qiskit_machine_learning.neural_networks.SamplerQNN`
-    returning all zeros for circuits without parameters when using the
-    default sampler.
+    Fixed :class:`~qiskit_machine_learning.primitives.QMLSampler` dropping the
+    classical bits that are not measured, and the classical registers with no
+    measured bit. Each register and each bit are now kept, with the bits that
+    are not measured set to 0, as in the other samplers.
 upgrade:
+  - |
+    :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` now reads the
+    bit-strings of existing measurements as they are, without reinterpreting
+    them with the layout or reducing them to the virtual qubits. If the circuit
+    has no measurements, it measures each virtual qubit at its physical
+    location in the final layout.
   - |
     Without an ``interpret`` function,
     :class:`~qiskit_machine_learning.neural_networks.SamplerQNN` now raises
