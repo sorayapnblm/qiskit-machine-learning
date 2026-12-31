@@ -179,7 +179,7 @@ class ExactProbArray:
     def __init__(
         self,
         joint_probs: Mapping[str, float],  # over the full measured bitstring
-        mask: list[int],  # LSB-based indices this register exposes
+        mask: list[int | None],  # LSB-based indices this register exposes
         num_bits: int,
         shape: tuple[int, ...] = (),
     ):
@@ -187,7 +187,8 @@ class ExactProbArray:
 
         Args:
             joint_probs (Mapping[str, float]): Full joint measured-bit distribution.
-            mask (list[int]): LSB-ordered indices selecting bits exposed by this register.
+            mask (list[int | None]): LSB-ordered indices selecting bits exposed by this register.
+                ``None`` marks a classical bit that is not measured, and is always ``0``.
             num_bits (int): Width of the classical register.
             shape (tuple[int, ...]): Broadcast shape (default ()).
         """
@@ -223,7 +224,8 @@ class ExactProbArray:
         out: dict[str, float] = {}
         for bitstr, p in probs.items():
             bits = list(bitstr)  # left
-            sel = [bits[-1 - i] for i in reversed(self._mask)]  # LSB index 0 is rightmost char
+            # LSB index 0 is rightmost char; a bit that is not measured is always 0
+            sel = ["0" if i is None else bits[-1 - i] for i in reversed(self._mask)]
             key = "".join(sel)
             out[key] = out.get(key, 0.0) + p
         return out
@@ -299,7 +301,7 @@ class ExactProbArray:
         for it in items[1:]:
             if it._joint_probs is not joint and it._joint_probs != joint:
                 raise ValueError("Cannot join different joint distributions.")
-        mask: list[int] = []
+        mask: list[int | None] = []
         for it in items:
             mask.extend(it._mask)
         num_bits = sum(it._num_bits for it in items)
@@ -476,7 +478,7 @@ class _MeasureInfo:
 
     creg_name: str
     num_bits: int  # measured bit-width of this register
-    qreg_indices: list[int]  # LSB-order indices into the joint measured-qubit list
+    qreg_indices: list[int | None]  # LSB-order indices into the joint measured-qubit list
 
 
 def _final_measurement_mapping(circuit: QuantumCircuit) -> dict[tuple[ClassicalRegister, int], int]:
@@ -527,18 +529,17 @@ def _preprocess_circuit(circuit: QuantumCircuit):
     qargs_index = {q: i for i, q in enumerate(qargs)}
     unitary_circ = circuit.remove_final_measurements(inplace=False)
 
-    # Keep classical-register bit order for masks.
-    by_reg: dict[str, list[tuple[int, int]]] = {creg.name: [] for creg in circuit.cregs}
+    # Keep every classical register and every bit, including the bits that are not measured
+    # (always 0), so that each measured bit stays at its position, as in other samplers.
+    by_reg: dict[str, dict[int, int]] = {creg.name: {} for creg in circuit.cregs}
     for (creg, offset), q in mapping.items():
-        by_reg[creg.name].append((offset, qargs_index[q]))  # (lsb_index_in_creg, joint_index)
+        by_reg[creg.name][offset] = qargs_index[q]  # lsb_index_in_creg -> joint_index
 
     meas_info: list[_MeasureInfo] = []
-    for name, pairs in by_reg.items():
-        if not pairs:
-            continue
-        pairs.sort(key=lambda t: t[0])  # LSB-first
-        mask = [joint for (_, joint) in pairs]  # mask in LSB order
-        meas_info.append(_MeasureInfo(creg_name=name, num_bits=len(mask), qreg_indices=mask))
+    for creg in circuit.cregs:
+        joint_of = by_reg[creg.name]
+        mask = [joint_of.get(offset) for offset in range(creg.size)]  # LSB order
+        meas_info.append(_MeasureInfo(creg_name=creg.name, num_bits=creg.size, qreg_indices=mask))
 
     return unitary_circ, qargs, meas_info
 
