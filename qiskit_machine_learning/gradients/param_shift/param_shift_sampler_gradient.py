@@ -103,10 +103,10 @@ class ParamShiftSamplerGradient(BaseSamplerGradient):
         elif isinstance(self._sampler, BaseSamplerV2):
             if self._pass_manager is None:
                 _circs = job_circuits
-                _len_quasi_dist = 2 ** job_circuits[0].num_qubits
             else:
                 _circs = self._pass_manager.run(job_circuits)
-                _len_quasi_dist = 2 ** _circs[0].layout._input_qubit_count
+            # One outcome per combination of measured classical bits
+            _len_quasi_dist = 2 ** _circs[0].num_clbits
             circ_params = [(_circs[i], job_param_values[i]) for i in range(len(job_param_values))]
             job = self._sampler.run(circ_params)
         else:
@@ -133,11 +133,8 @@ class ParamShiftSamplerGradient(BaseSamplerGradient):
             elif isinstance(self._sampler, BaseSamplerV2):
                 result = []
                 for i in range(partial_sum_n, partial_sum_n + n):
-                    if hasattr(results[i].data, "meas"):
-                        bitstring_counts = results[i].data.meas.get_counts()
-                    else:
-                        # Fallback to 'c' if 'meas' is not available.
-                        bitstring_counts = results[i].data.c.get_counts()
+                    # The counts of all classical registers, whatever their names
+                    bitstring_counts = results[i].join_data().get_counts()
                     # Normalize the counts to probabilities
                     total_shots = sum(bitstring_counts.values())
                     probabilities = {k: v / total_shots for k, v in bitstring_counts.items()}
